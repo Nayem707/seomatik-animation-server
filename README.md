@@ -1,5 +1,5 @@
 
-# Shoply Server
+# seomatik-animation Server
 
 Production-grade e-commerce backend for the Shoply storefront and admin panel.
 
