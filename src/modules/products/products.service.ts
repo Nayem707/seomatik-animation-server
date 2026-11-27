@@ -4,10 +4,8 @@ import { ApiError } from '../../utils/apiError';
 import { buildMeta } from '../../utils/pagination';
 import { toSlug } from '../../utils/slug';
 import { cleanDescription } from '../../utils/richText';
-import {
-  deleteLocalUpload,
-  extractUploadKey,
-} from '../uploads/uploads.utils';
+import { buildProductStats } from './products.stats';
+import { deleteLocalUpload, extractUploadKey } from '../uploads/uploads.utils';
 import { packageInclude, shapePackage } from '../packages/packages.service';
 
 const productInclude = {
@@ -187,6 +185,23 @@ function buildOrderBy(sort?: ListParams['sort']): Prisma.ProductOrderByWithRelat
   }
 }
 
+async function getGlobalStats(client: Pick<typeof prisma, 'product'> = prisma) {
+  const [statusCounts, outOfStock] = await Promise.all([
+    client.product.groupBy({
+      by: ['status'],
+      _count: { _all: true },
+    }),
+    client.product.count({ where: { stock: 0 } }),
+  ]);
+  return buildProductStats(
+    statusCounts.map(({ status, _count }) => ({
+      status,
+      count: _count._all,
+    })),
+    outOfStock,
+  );
+}
+
 export const productsService = {
   async list(params: ListParams) {
     const where: Prisma.ProductWhereInput = {
@@ -255,7 +270,7 @@ export const productsService = {
         : {}),
     };
 
-    const [items, total] = await Promise.all([
+    const [items, total, stats] = await Promise.all([
       prisma.product.findMany({
         where,
         skip: params.skip,
@@ -264,11 +279,15 @@ export const productsService = {
         include: productInclude,
       }),
       prisma.product.count({ where }),
+      params.isAdmin ? getGlobalStats() : Promise.resolve(null),
     ]);
 
     return {
       items: items.map((item) => shape(item, params.isAdmin)),
-      meta: buildMeta(params.page, params.limit, total),
+      meta: {
+        ...buildMeta(params.page, params.limit, total),
+        ...(stats ? { stats } : {}),
+      },
     };
   },
 
@@ -324,39 +343,41 @@ export const productsService = {
     const subcategoryId = await resolveSubcategoryId(data.subcategoryId, data.categoryId);
 
     const slug = await uniqueSlug(data.name);
-    const baseCurrency =
-      String(data.baseCurrency || 'BDT').toUpperCase() === 'USD' ? 'USD' : 'BDT';
-    const product = await prisma.product.create({
-      data: {
-        name: data.name,
-        slug,
-        sku: data.sku,
-        categoryId: data.categoryId,
-        subcategoryId: subcategoryId ?? null,
-        description: cleanDescription(data.description),
-        shortDescription: cleanHighlights(data.shortDescription) ?? [],
-        price: data.price,
-        baseCurrency,
-        discount: data.discount ?? 0,
-        stock: data.stock ?? 0,
-        status: data.status ?? 'ACTIVE',
-        featured: data.featured ?? false,
-        popular: data.popular ?? false,
-        newArrival: data.newArrival ?? false,
-        images: data.images ?? [],
-        colors: data.colorIds?.length
-          ? { create: data.colorIds.map((colorId) => ({ colorId })) }
-          : undefined,
-        sizes: data.sizeIds?.length
-          ? { create: data.sizeIds.map((sizeId) => ({ sizeId })) }
-          : undefined,
-        packages: data.packageIds?.length
-          ? { create: buildPackageRows(data.packageIds, data.defaultPackageId) }
-          : undefined,
-      },
-      include: productInclude,
+    const baseCurrency = String(data.baseCurrency || 'BDT').toUpperCase() === 'USD' ? 'USD' : 'BDT';
+    const { product, stats } = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.create({
+        data: {
+          name: data.name,
+          slug,
+          sku: data.sku,
+          categoryId: data.categoryId,
+          subcategoryId: subcategoryId ?? null,
+          description: cleanDescription(data.description),
+          shortDescription: cleanHighlights(data.shortDescription) ?? [],
+          price: data.price,
+          baseCurrency,
+          discount: data.discount ?? 0,
+          stock: data.stock ?? 0,
+          status: data.status ?? 'ACTIVE',
+          featured: data.featured ?? false,
+          popular: data.popular ?? false,
+          newArrival: data.newArrival ?? false,
+          images: data.images ?? [],
+          colors: data.colorIds?.length
+            ? { create: data.colorIds.map((colorId) => ({ colorId })) }
+            : undefined,
+          sizes: data.sizeIds?.length
+            ? { create: data.sizeIds.map((sizeId) => ({ sizeId })) }
+            : undefined,
+          packages: data.packageIds?.length
+            ? { create: buildPackageRows(data.packageIds, data.defaultPackageId) }
+            : undefined,
+        },
+        include: productInclude,
+      });
+      return { product, stats: await getGlobalStats(tx) };
     });
-    return shape(product, true);
+    return { product: shape(product, true), stats };
   },
 
   async update(
@@ -421,41 +442,44 @@ export const productsService = {
           : 'BDT'
         : undefined;
 
-    const product = await prisma.product.update({
-      where: { id },
-      data: {
-        name: data.name,
-        ...(slug ? { slug } : {}),
-        sku: data.sku,
-        categoryId: data.categoryId,
-        ...(subcategoryUpdate !== undefined ? { subcategoryId: subcategoryUpdate } : {}),
-        description: cleanDescription(data.description),
-        shortDescription: cleanHighlights(data.shortDescription),
-        price: data.price,
-        ...(baseCurrency ? { baseCurrency } : {}),
-        discount: data.discount,
-        stock: data.stock,
-        status: data.status,
-        featured: data.featured,
-        popular: data.popular,
-        newArrival: data.newArrival,
-        images: data.images,
-        ...(data.colorIds
-          ? { colors: { deleteMany: {}, create: data.colorIds.map((colorId) => ({ colorId })) } }
-          : {}),
-        ...(data.sizeIds
-          ? { sizes: { deleteMany: {}, create: data.sizeIds.map((sizeId) => ({ sizeId })) } }
-          : {}),
-        ...(data.packageIds
-          ? {
-              packages: {
-                deleteMany: {},
-                create: buildPackageRows(data.packageIds, data.defaultPackageId),
-              },
-            }
-          : {}),
-      },
-      include: productInclude,
+    const { product, stats } = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.update({
+        where: { id },
+        data: {
+          name: data.name,
+          ...(slug ? { slug } : {}),
+          sku: data.sku,
+          categoryId: data.categoryId,
+          ...(subcategoryUpdate !== undefined ? { subcategoryId: subcategoryUpdate } : {}),
+          description: cleanDescription(data.description),
+          shortDescription: cleanHighlights(data.shortDescription),
+          price: data.price,
+          ...(baseCurrency ? { baseCurrency } : {}),
+          discount: data.discount,
+          stock: data.stock,
+          status: data.status,
+          featured: data.featured,
+          popular: data.popular,
+          newArrival: data.newArrival,
+          images: data.images,
+          ...(data.colorIds
+            ? { colors: { deleteMany: {}, create: data.colorIds.map((colorId) => ({ colorId })) } }
+            : {}),
+          ...(data.sizeIds
+            ? { sizes: { deleteMany: {}, create: data.sizeIds.map((sizeId) => ({ sizeId })) } }
+            : {}),
+          ...(data.packageIds
+            ? {
+                packages: {
+                  deleteMany: {},
+                  create: buildPackageRows(data.packageIds, data.defaultPackageId),
+                },
+              }
+            : {}),
+        },
+        include: productInclude,
+      });
+      return { product, stats: await getGlobalStats(tx) };
     });
 
     if (data.images) {
@@ -467,23 +491,24 @@ export const productsService = {
       }
     }
 
-    return shape(product, true);
+    return { product: shape(product, true), stats };
   },
 
   async remove(id: string) {
     const existing = await prisma.product.findUnique({ where: { id } });
     if (!existing) throw ApiError.notFound('Product not found');
 
-    await prisma.$transaction(async (tx) => {
+    const stats = await prisma.$transaction(async (tx) => {
       // Keep historical order lines; just detach the catalog record.
       await tx.orderItem.updateMany({ where: { productId: id }, data: { productId: null } });
       await tx.product.delete({ where: { id } });
+      return getGlobalStats(tx);
     });
 
     for (const image of existing.images || []) {
       deleteLocalUpload(extractUploadKey(image));
     }
 
-    return { message: 'Product deleted' };
+    return { result: { message: 'Product deleted' }, stats };
   },
 };

@@ -74,14 +74,17 @@ export const productsController = {
   }),
 
   create: asyncHandler(async (req: Request, res: Response) => {
-    return sendCreated(res, await productsService.create(req.body));
+    const { product, stats } = await productsService.create(req.body);
+    return sendCreated(res, product, { stats });
   }),
 
   update: asyncHandler(async (req: Request, res: Response) => {
-    return sendSuccess(res, await productsService.update(req.params.id, req.body));
+    const { product, stats } = await productsService.update(req.params.id, req.body);
+    return sendSuccess(res, product, 200, { stats });
   }),
 
   remove: asyncHandler(async (req: Request, res: Response) => {
-    return sendSuccess(res, await productsService.remove(req.params.id));
+    const { result, stats } = await productsService.remove(req.params.id);
+    return sendSuccess(res, result, 200, { stats });
   }),
 };

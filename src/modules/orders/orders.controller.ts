@@ -28,8 +28,10 @@ export const ordersController = {
       limit,
       skip,
       status: req.query.status as OrderStatus | undefined,
+      paymentStatus: req.query.paymentStatus as PaymentStatus | undefined,
       search: req.query.search as string | undefined,
       customerType: req.query.customerType as 'USER' | 'GUEST' | undefined,
+      sort: req.query.sort as 'newest' | 'oldest' | 'total-desc' | 'total-asc' | undefined,
     });
     return sendSuccess(res, result.items, 200, result.meta);
   }),
