@@ -83,8 +83,10 @@ export const listOrdersSchema = z.object({
     status: z
       .enum(['PENDING', 'CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'])
       .optional(),
+    paymentStatus: z.enum(['PAID', 'UNPAID', 'REFUNDED']).optional(),
     search: z.string().optional(),
     customerType: z.enum(['USER', 'GUEST']).optional(),
+    sort: z.enum(['newest', 'oldest', 'total-desc', 'total-asc']).optional(),
   }),
 });
 

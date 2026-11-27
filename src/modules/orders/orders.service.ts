@@ -225,6 +225,39 @@ async function resolveItems(
   return provided;
 }
 
+async function getAdminOrderStats(customerType?: 'USER' | 'GUEST') {
+  const where: Prisma.OrderWhereInput = {
+    ...(customerType === 'USER' ? { userId: { not: null } } : {}),
+    ...(customerType === 'GUEST' ? { userId: null } : {}),
+  };
+  const statusCounts = await prisma.order.groupBy({
+    by: ['status'],
+    where,
+    _count: { _all: true },
+  });
+  const counts = {
+    PENDING: 0,
+    CONFIRMED: 0,
+    PROCESSING: 0,
+    SHIPPED: 0,
+    DELIVERED: 0,
+    CANCELLED: 0,
+  };
+
+  for (const { status, _count } of statusCounts) {
+    counts[status] = _count._all;
+  }
+
+  return {
+    total: Object.values(counts).reduce((sum, count) => sum + count, 0),
+    pending: counts.PENDING,
+    processing: counts.CONFIRMED + counts.PROCESSING,
+    shipped: counts.SHIPPED,
+    delivered: counts.DELIVERED,
+    cancelled: counts.CANCELLED,
+  };
+}
+
 export const ordersService = {
   /** `userId` is null for guest checkout; it always comes from the verified token, never the body. */
   async checkout(
@@ -492,36 +525,57 @@ export const ordersService = {
     limit: number;
     skip: number;
     status?: OrderStatus;
+    paymentStatus?: PaymentStatus;
     search?: string;
     customerType?: 'USER' | 'GUEST';
+    sort?: 'newest' | 'oldest' | 'total-desc' | 'total-asc';
   }) {
-    const where: Prisma.OrderWhereInput = {
-      ...(params.status ? { status: params.status } : {}),
+    const customerWhere: Prisma.OrderWhereInput = {
       ...(params.customerType === 'USER' ? { userId: { not: null } } : {}),
       ...(params.customerType === 'GUEST' ? { userId: null } : {}),
+    };
+    const where: Prisma.OrderWhereInput = {
+      ...customerWhere,
+      ...(params.status ? { status: params.status } : {}),
+      ...(params.paymentStatus ? { paymentStatus: params.paymentStatus } : {}),
       ...(params.search
         ? {
             OR: [
+              { id: { contains: params.search, mode: 'insensitive' } },
               { orderNumber: { contains: params.search, mode: 'insensitive' } },
               { user: { name: { contains: params.search, mode: 'insensitive' } } },
               { user: { email: { contains: params.search, mode: 'insensitive' } } },
+              { shipFullName: { contains: params.search, mode: 'insensitive' } },
+              { shipPhone: { contains: params.search, mode: 'insensitive' } },
             ],
           }
         : {}),
     };
-    const [items, total] = await Promise.all([
+    const orderBy: Prisma.OrderOrderByWithRelationInput =
+      params.sort === 'oldest'
+        ? { createdAt: 'asc' }
+        : params.sort === 'total-desc'
+          ? { totalAmount: 'desc' }
+          : params.sort === 'total-asc'
+            ? { totalAmount: 'asc' }
+            : { createdAt: 'desc' };
+    const [items, total, stats] = await Promise.all([
       prisma.order.findMany({
         where,
         skip: params.skip,
         take: params.limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy,
         include: orderAdminInclude,
       }),
       prisma.order.count({ where }),
+      getAdminOrderStats(params.customerType),
     ]);
     return {
       items: (items as OrderWithItemsAdmin[]).map(shapeOrder),
-      meta: buildMeta(params.page, params.limit, total),
+      meta: {
+        ...buildMeta(params.page, params.limit, total),
+        stats,
+      },
     };
   },
 
