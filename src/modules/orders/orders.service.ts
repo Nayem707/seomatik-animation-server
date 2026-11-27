@@ -278,6 +278,10 @@ export const ordersService = {
       },
     });
     const productMap = new Map(products.map((p) => [p.id, p]));
+    const requestedQuantityByProduct = items.reduce((quantities, item) => {
+      quantities.set(item.productId, (quantities.get(item.productId) || 0) + item.quantity);
+      return quantities;
+    }, new Map<string, number>());
 
     // Fetch any selected packages once; prices come from the DB, never the client.
     const selectedPackageIds = [
@@ -299,7 +303,7 @@ export const ordersService = {
       if (!product || product.status !== 'ACTIVE') {
         throw ApiError.badRequest(`Product not available: ${item.productId}`);
       }
-      if (product.stock < item.quantity) {
+      if (product.stock < (requestedQuantityByProduct.get(product.id) || 0)) {
         throw ApiError.badRequest(`Insufficient stock for ${product.name}`);
       }
 
@@ -377,7 +381,7 @@ export const ordersService = {
     // Guests can't sign in, so this one-time code (shown once, stored hashed) proves ownership.
     const guestCancelCode = userId ? null : generateCancelCode();
 
-    // Transaction: number the order, create it, decrement stock, clear cart.
+    // Transaction: number the order, create it, decrement stock, clear purchased lines.
     const placeOrder = () =>
       prisma.$transaction(
         async (tx) => {
@@ -410,15 +414,34 @@ export const ordersService = {
           });
 
           for (const item of orderItemsData) {
-            await tx.product.update({
-              where: { id: item.productId },
+            const stockUpdate = await tx.product.updateMany({
+              where: {
+                id: item.productId,
+                status: 'ACTIVE',
+                stock: { gte: item.quantity },
+              },
               data: { stock: { decrement: item.quantity } },
             });
+            if (stockUpdate.count !== 1) {
+              throw ApiError.badRequest(`Insufficient stock for ${item.productName}`);
+            }
           }
 
           if (userId) {
             const cart = await tx.cart.findUnique({ where: { userId } });
-            if (cart) await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+            if (cart) {
+              await tx.cartItem.deleteMany({
+                where: {
+                  cartId: cart.id,
+                  OR: items.map((item) => ({
+                    productId: item.productId,
+                    selectedColor: item.selectedColor ?? null,
+                    selectedSize: item.selectedSize ?? null,
+                    selectedPackageId: item.selectedPackageId ?? null,
+                  })),
+                },
+              });
+            }
           }
 
           return created;
