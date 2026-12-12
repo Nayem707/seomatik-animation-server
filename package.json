@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node init && tsx watch src/server.ts",
     "build": "node init && tsc -p tsconfig.json",
-    "test": "tsx --test src/modules/products/products.stats.test.ts",
+    "test": "tsx --test src/modules/products/products.stats.test.ts src/modules/users/users.validation.test.ts src/modules/orders/orders.validation.test.ts",
     "start": "node init && node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint \"src/**/*.ts\"",
